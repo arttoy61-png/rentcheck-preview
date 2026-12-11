@@ -28,12 +28,17 @@ def saved_fixture():
 class SavedCacheTests(unittest.TestCase):
     def test_public_reference_digest_and_membership(self):
         points=importer.public_coordinate_reference()
-        self.assertEqual(len(points),6572)
+        self.assertEqual(len(points),6578)
         self.assertEqual(points['화곡동 400-5'],[37.539428,126.841004])
         self.assertEqual(points['마곡동 741'],[37.563954,126.819605])
 
-    def test_two_reviewed_additions_exact_and_changed_pair_rejected(self):
-        for address, point in [('방화동 583-50', [37.568908,126.809526]), ('등촌동 515-15',[37.546217,126.858272])]:
+    def test_reviewed_additions_exact_and_changed_pair_rejected(self):
+        for address, point in [
+            ('방화동 583-50', [37.568908,126.809526]), ('등촌동 515-15',[37.546217,126.858272]),
+            ('화곡동 1053-17', [37.543572,126.839733]), ('화곡동 352-13', [37.535453,126.842232]),
+            ('화곡동 167-8', [37.536113,126.852851]), ('화곡동 160-17', [37.535667,126.852922]),
+            ('화곡동 55-104', [37.542029,126.849494]), ('화곡동 871-25', [37.531724,126.852415]),
+        ]:
             data=saved_fixture(); row=data['rows'][0]
             row.update(address='서울특별시 강서구 '+address, lat=point[0], lng=point[1])
             with self.subTest(address=address):

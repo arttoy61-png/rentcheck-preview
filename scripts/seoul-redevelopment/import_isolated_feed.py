@@ -3,7 +3,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta, date
 from hashlib import sha256
 from collections import Counter
-import argparse, json, math, os, re, tempfile, urllib.request
+import argparse, json, math, os, re, ssl, subprocess, tempfile, time, urllib.error, urllib.request
 
 ROOT='https://api.github.com/repos/arttoy61-png/rent-check'
 EPOCH='redevelopment-20261016-total600-v1'
@@ -40,11 +40,45 @@ def iso(value):
 
 def fetch(url,limit):
     req=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'RedevelopmentPreviewFeed/1'})
-    try:
-        with urllib.request.urlopen(req,timeout=60) as r:data=r.read(limit+1)
-    except Exception:raise FeedError('public_map_feed_unavailable') from None
-    if len(data)>limit:raise FeedError('feed_too_large')
-    return data
+    # A newly published commit can briefly be unavailable on raw.githubusercontent.com.
+    # Limit retries and fail closed; always read the same exact URL and verify its digest.
+    delays=(2,5,10)
+    for attempt in range(len(delays)+1):
+        try:
+            with urllib.request.urlopen(req,timeout=60) as r:data=r.read(limit+1)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404,408,429,500,502,503,504) or attempt==len(delays):
+                raise FeedError('public_map_feed_unavailable') from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason,ssl.SSLCertVerificationError) or attempt==len(delays):
+                raise FeedError('public_map_feed_unavailable') from None
+        except (TimeoutError,ConnectionError) as exc:
+            if attempt==len(delays):
+                raise FeedError('public_map_feed_unavailable') from None
+        else:
+            if len(data)>limit:raise FeedError('feed_too_large')
+            return data
+        time.sleep(delays[attempt])
+
+def checked_out_feed_fetcher(directory):
+    """Adapt the Actions checkout of the canonical public feed to the same pinned validator."""
+    directory=Path(directory)
+    commit=subprocess.check_output(['git','-C',str(directory),'rev-parse','--verify','HEAD'],text=True).strip()
+    if not re.fullmatch('[a-f0-9]{40}',commit):raise FeedError('invalid_feed_commit')
+    immutable_base='https://raw.githubusercontent.com/arttoy61-png/rent-check/'+commit+'/feed/'
+    allowed={'manifest.json',*NAMES}
+    def read_checkout(url,limit):
+        if url==ROOT+'/git/ref/heads/redevelopment-map-state':
+            return json.dumps({'object':{'sha':commit}}).encode()
+        if not url.startswith(immutable_base) or url[len(immutable_base):] not in allowed:
+            raise FeedError('unexpected_checkout_feed_path')
+        name=url[len(immutable_base):]
+        # git show reads the commit object, not potentially changed working-tree files.
+        blob=commit+':feed/'+name
+        size=int(subprocess.check_output(['git','-C',str(directory),'cat-file','-s',blob],text=True))
+        if size>limit:raise FeedError('feed_too_large')
+        return subprocess.check_output(['git','-C',str(directory),'show',blob])
+    return read_checkout
 
 def pinned_feed(fetcher=fetch):
     ref=json.loads(fetcher(ROOT+'/git/ref/heads/redevelopment-map-state',1024*1024));commit=ref.get('object',{}).get('sha','')
@@ -154,5 +188,6 @@ def run(directory,fetcher=fetch,now=None):
     return status
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--map-dir',required=True);a=p.parse_args()
-    result=run(a.map_dir);print(json.dumps(result));raise SystemExit(0 if result['state']=='ready' else 1)
+    p=argparse.ArgumentParser();p.add_argument('--map-dir',required=True);p.add_argument('--feed-checkout');a=p.parse_args()
+    fetcher=checked_out_feed_fetcher(a.feed_checkout) if a.feed_checkout else fetch
+    result=run(a.map_dir,fetcher=fetcher);print(json.dumps(result));raise SystemExit(0 if result['state']=='ready' else 1)

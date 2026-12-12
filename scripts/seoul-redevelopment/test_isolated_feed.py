@@ -2,6 +2,7 @@ import copy, json, tempfile, unittest
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from hashlib import sha256
+from unittest.mock import patch
 from import_isolated_feed import *
 NOW=datetime(2026,10,17,tzinfo=timezone.utc)
 SERVICES=['아파트_매매','아파트_전월세','연립다세대_매매','연립다세대_전월세','오피스텔_매매','오피스텔_전월세']
@@ -90,3 +91,44 @@ class ImportTests(unittest.TestCase):
         def fail(*a):raise FeedError('public_map_feed_unavailable')
         self.assertEqual(self.preserved(fail)['reason'],'public_map_feed_unavailable')
 if __name__=='__main__':unittest.main()
+
+class FeedTransportTests(unittest.TestCase):
+    def test_transient_raw_failure_retries_same_url(self):
+        response=unittest.mock.MagicMock()
+        response.__enter__.return_value.read.return_value=b'valid bytes'
+        url='https://raw.githubusercontent.com/example'
+        transient=urllib.error.HTTPError(url,404,'pending',None,None)
+        with patch('urllib.request.urlopen',side_effect=[transient,response]) as opener, patch('time.sleep') as sleep:
+            self.assertEqual(fetch(url,20),b'valid bytes')
+        self.assertEqual([c.args[0].full_url for c in opener.call_args_list],[url,url])
+        sleep.assert_called_once_with(2)
+
+    def test_permanent_http_failure_does_not_retry(self):
+        url='https://raw.githubusercontent.com/example'
+        permanent=urllib.error.HTTPError(url,403,'forbidden',None,None)
+        with patch('urllib.request.urlopen',side_effect=permanent) as opener, patch('time.sleep') as sleep:
+            with self.assertRaisesRegex(FeedError,'public_map_feed_unavailable'):
+                fetch(url,20)
+        opener.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_git_feed_reads_verified_commit_not_working_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            subprocess.run(['git','init','-q',directory],check=True)
+            (root/'feed').mkdir()
+            row=(root/'feed'/NAMES[0])
+            row.write_bytes(b'{}')
+            status=(root/'feed'/NAMES[1]);status.write_bytes(b'{"state":"ready"}')
+            manifest={'version':1,'approval_epoch':EPOCH,'files':{p.name:sha256(p.read_bytes()).hexdigest() for p in (row,status)}}
+            (root/'feed'/'manifest.json').write_text(json.dumps(manifest))
+            subprocess.run(['git','-C',directory,'add','feed'],check=True)
+            subprocess.run(['git','-C',directory,'-c','user.name=Test','-c','user.email=test@example.com','commit','-qm','feed'],check=True)
+            row.write_bytes(b'{"tampered":true}')
+            checkout=checked_out_feed_fetcher(directory)
+            commit,files=pinned_feed(checkout)
+            self.assertEqual(files[NAMES[0]],{})
+            self.assertEqual(files[NAMES[1]],{'state':'ready'})
+            wrong='https://raw.githubusercontent.com/arttoy61-png/rent-check/'+commit+'/feed/../../other'
+            with self.assertRaisesRegex(FeedError,'unexpected_checkout_feed_path'):
+                checkout(wrong,100000)

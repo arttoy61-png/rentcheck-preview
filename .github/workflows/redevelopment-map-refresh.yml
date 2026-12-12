@@ -35,10 +35,26 @@ jobs:
         run: |
           python -m unittest discover -s scripts/seoul-redevelopment -p 'test_*.py'
           node scripts/test-redevelopment-nearby.cjs
+      # Bypass raw CDN propagation delays by reading the public branch's immutable Git object.
+      - name: Checkout canonical public feed
+        id: source
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          repository: arttoy61-png/rent-check
+          ref: redevelopment-map-state
+          path: .isolated-source
+          persist-credentials: false
       - name: Read immutable feed and preserve last good map on failure
         id: import
         continue-on-error: true
-        run: python scripts/seoul-redevelopment/import_isolated_feed.py --map-dir app/data
+        shell: bash
+        run: |
+          args=()
+          if [ "${{ steps.source.outcome }}" = success ]; then
+            args+=(--feed-checkout .isolated-source)
+          fi
+          python scripts/seoul-redevelopment/import_isolated_feed.py --map-dir app/data "${args[@]}"
       - name: Validate current or last good map
         run: |
           python scripts/seoul-redevelopment/validate_map_file.py app/data/redevelopment-nearby-seoul.json
@@ -68,9 +84,12 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: app
+          name: github-pages-${{ github.run_attempt }}
       - name: Publish preview only
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
       - name: Preserve unsuccessful import outcome after last-good deployment
         if: steps.import.outcome == 'failure'
         run: exit 1
